@@ -1,0 +1,1362 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>I Love You — ASCII Heart Animation</title>
+  <style>
+    /* Tam ekran saf siyah arka plan ve duyarlı ortalama */
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      background-color: #000000;
+      color: #ff94c2;
+      font-family: 'Courier New', Courier, monospace;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    #stage {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    canvas {
+      display: block;
+      max-width: 100%;
+      max-height: 100%;
+      width: auto;
+      height: auto;
+      aspect-ratio: 720 / 704;
+      background: #000000;
+      image-rendering: auto;
+    }
+
+    /* Alt kısımda sadece fare üzerine gelince veya bitince beliren zarif kontrol çubuğu */
+    #controls {
+      position: fixed;
+      bottom: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 8px 16px;
+      border-radius: 999px;
+      background: rgba(24, 6, 14, 0.72);
+      border: 1px solid rgba(255, 110, 150, 0.28);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      opacity: 0;
+      transition: opacity 0.35s ease;
+      z-index: 10;
+      width: min(92vw, 460px);
+    }
+
+    #stage:hover #controls,
+    #controls.visible,
+    #controls:focus-within {
+      opacity: 1;
+    }
+
+    button {
+      background: rgba(255, 71, 148, 0.18);
+      color: #ffebf5;
+      border: 1px solid rgba(255, 148, 194, 0.4);
+      border-radius: 999px;
+      padding: 6px 14px;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: bold;
+      cursor: pointer;
+      transition: all 0.2s ease;
+      white-space: nowrap;
+    }
+
+    button:hover {
+      background: rgba(255, 71, 148, 0.42);
+      border-color: #ff94c2;
+      box-shadow: 0 0 12px rgba(255, 71, 148, 0.45);
+    }
+
+    button:active {
+      transform: scale(0.96);
+    }
+
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      flex: 1;
+      height: 4px;
+      background: rgba(255, 148, 194, 0.22);
+      border-radius: 4px;
+      outline: none;
+      cursor: pointer;
+    }
+
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 13px;
+      height: 13px;
+      border-radius: 50%;
+      background: #ff4794;
+      border: 2px solid #ffebf5;
+      box-shadow: 0 0 8px #ff1757;
+      cursor: pointer;
+    }
+
+    input[type="range"]::-moz-range-thumb {
+      width: 13px;
+      height: 13px;
+      border-radius: 50%;
+      background: #ff4794;
+      border: 2px solid #ffebf5;
+      box-shadow: 0 0 8px #ff1757;
+      cursor: pointer;
+    }
+
+    #timeLabel {
+      font-size: 11px;
+      color: #ff94c2;
+      min-width: 44px;
+      text-align: right;
+    }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <canvas id="canvas" width="720" height="704"></canvas>
+
+    <div id="controls" aria-label="Animasyon Kontrolleri">
+      <button id="playPauseBtn" type="button">Duraklat</button>
+      <input id="scrubber" type="range" min="0" max="23.8" step="0.01" value="0" aria-label="Zaman Çizelgesi" />
+      <span id="timeLabel">00.0s</span>
+      <button id="replayBtn" type="button">↻ Tekrar</button>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      // ------------------------------------------------------------------
+      // 1. TEMEL SABİTLER & DETERMINISTIK RASTGELE SAYI ÜRETECİ
+      // ------------------------------------------------------------------
+      const DUR = 23.8;
+      const CW = 6, CH = 11, C = 120, R = 64;
+      const W = C * CW; // 720
+      const H = R * CH; // 704
+      const NCELLS = R * C;
+
+      // Python np.random.RandomState(21) benzeri tekrarlanabilir PRNG (Mulberry32)
+      function createRNG(seed) {
+        let a = seed >>> 0;
+        return function () {
+          let t = (a += 0x6D2B79F5);
+          t = Math.imul(t ^ (t >>> 15), t | 1);
+          t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+      const rand = createRNG(21);
+
+      const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+      const sst = (x) => {
+        const t = clamp(x, 0, 1);
+        return t * t * (3 - 2 * t);
+      };
+      const sst5 = (x) => {
+        const t = clamp(x, 0, 1);
+        return t * t * t * (t * (6 * t - 15) + 10);
+      };
+
+      // Düşük frekanslı yumuşak gürültü haritası (Python lownoise karşılığı)
+      function lowNoise(h, w, gh, gw, seed) {
+        const rng = createRNG(seed);
+        const grid = new Float32Array(gh * gw);
+        for (let i = 0; i < grid.length; i++) grid[i] = rng();
+        const out = new Float32Array(h * w);
+        for (let y = 0; y < h; y++) {
+          const gy = (y / Math.max(1, h - 1)) * (gh - 1);
+          const y0 = Math.floor(gy);
+          const y1 = Math.min(gh - 1, y0 + 1);
+          const fy = sst(gy - y0);
+          for (let x = 0; x < w; x++) {
+            const gx = (x / Math.max(1, w - 1)) * (gw - 1);
+            const x0 = Math.floor(gx);
+            const x1 = Math.min(gw - 1, x0 + 1);
+            const fx = sst(gx - x0);
+            const v00 = grid[y0 * gw + x0];
+            const v10 = grid[y0 * gw + x1];
+            const v01 = grid[y1 * gw + x0];
+            const v11 = grid[y1 * gw + x1];
+            const v0 = v00 + (v10 - v00) * fx;
+            const v1 = v01 + (v11 - v01) * fx;
+            out[y * w + x] = clamp(v0 + (v1 - v0) * fy, 0, 1);
+          }
+        }
+        return out;
+      }
+
+      // ------------------------------------------------------------------
+      // 2. PARAMETRİK KALP GEOMETRİSİ, MESAFE ALANI VE 3B YÜZEY NORMALLERİ
+      // ------------------------------------------------------------------
+      const CX = 360, CY = 392, SC = 246;
+      const hmask = new Uint8Array(W * H);
+      const Xp = new Float32Array(W * H);
+      const Yp = new Float32Array(W * H);
+
+      for (let y = 0; y < H; y++) {
+        const yp = -(y - CY) / SC;
+        for (let x = 0; x < W; x++) {
+          const xp = (x - CX) / SC;
+          const idx = y * W + x;
+          Xp[idx] = xp;
+          Yp[idx] = yp;
+          const a = xp * xp + yp * yp - 1;
+          const fh = a * a * a - xp * xp * yp * yp * yp;
+          hmask[idx] = fh <= 0 ? 1 : 0;
+        }
+      }
+
+      // Hızlı Öklid Mesafe Dönüşümü (Felzenszwalb & Huttenlocher algoritması)
+      function edt1D(f, n) {
+        const d = new Float32Array(n);
+        const v = new Int32Array(n);
+        const z = new Float32Array(n + 1);
+        let k = 0;
+        v[0] = 0;
+        z[0] = -1e20;
+        z[1] = 1e20;
+        for (let q = 1; q < n; q++) {
+          let s = ((f[q] + q * q) - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
+          while (s <= z[k]) {
+            k--;
+            s = ((f[q] + q * q) - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
+          }
+          k++;
+          v[k] = q;
+          z[k] = s;
+          z[k + 1] = 1e20;
+        }
+        k = 0;
+        for (let q = 0; q < n; q++) {
+          while (z[k + 1] < q) k++;
+          const dx = q - v[k];
+          d[q] = dx * dx + f[v[k]];
+        }
+        return d;
+      }
+
+      function computeDistanceTransform(mask, targetVal) {
+        const INF = 1e12;
+        const grid = new Float32Array(W * H);
+        for (let i = 0; i < W * H; i++) {
+          grid[i] = mask[i] === targetVal ? INF : 0;
+        }
+        const colBuf = new Float32Array(H);
+        for (let x = 0; x < W; x++) {
+          for (let y = 0; y < H; y++) colBuf[y] = grid[y * W + x];
+          const res = edt1D(colBuf, H);
+          for (let y = 0; y < H; y++) grid[y * W + x] = res[y];
+        }
+        const rowBuf = new Float32Array(W);
+        for (let y = 0; y < H; y++) {
+          for (let x = 0; x < W; x++) rowBuf[x] = grid[y * W + x];
+          const res = edt1D(rowBuf, W);
+          for (let x = 0; x < W; x++) grid[y * W + x] = Math.sqrt(res[x]);
+        }
+        return grid;
+      }
+
+      const d_in = computeDistanceTransform(hmask, 1);
+      const d_out = computeDistanceTransform(hmask, 0);
+      const signed = new Float32Array(W * H);
+      for (let i = 0; i < W * H; i++) signed[i] = d_in[i] - d_out[i];
+
+      // Gauss bulanıklaştırma ile pürüzsüz 3B yükseklik haritası (Z)
+      function gaussianBlur2D(src, sigma) {
+        const radius = Math.ceil(sigma * 3);
+        const kSize = radius * 2 + 1;
+        const kernel = new Float32Array(kSize);
+        let sum = 0;
+        for (let i = -radius; i <= radius; i++) {
+          const val = Math.exp(-(i * i) / (2 * sigma * sigma));
+          kernel[i + radius] = val;
+          sum += val;
+        }
+        for (let i = 0; i < kSize; i++) kernel[i] /= sum;
+
+        const tmp = new Float32Array(W * H);
+        const dst = new Float32Array(W * H);
+
+        for (let y = 0; y < H; y++) {
+          const rowOff = y * W;
+          for (let x = 0; x < W; x++) {
+            let acc = 0;
+            for (let k = -radius; k <= radius; k++) {
+              const xx = clamp(x + k, 0, W - 1);
+              acc += src[rowOff + xx] * kernel[k + radius];
+            }
+            tmp[rowOff + x] = acc;
+          }
+        }
+        for (let x = 0; x < W; x++) {
+          for (let y = 0; y < H; y++) {
+            let acc = 0;
+            for (let k = -radius; k <= radius; k++) {
+              const yy = clamp(y + k, 0, H - 1);
+              acc += tmp[yy * W + x] * kernel[k + radius];
+            }
+            dst[y * W + x] = acc;
+          }
+        }
+        return dst;
+      }
+
+      const dsm = gaussianBlur2D(d_in, 10);
+      const Z = new Float32Array(W * H);
+      for (let i = 0; i < W * H; i++) {
+        Z[i] = 90 * Math.sqrt(clamp(dsm[i] / 100, 0, 1));
+      }
+
+      // Alttan yukarıya dolma eğrisi (kpx)
+      const noise6 = lowNoise(H, W, 6, 6, 3);
+      const kpx = new Float32Array(W * H);
+      let kMin = Infinity, kMax = -Infinity;
+      for (let i = 0; i < W * H; i++) {
+        const ny = clamp((Yp[i] + 1) / 2.26, 0, 1);
+        const v = 0.78 * ny + 0.14 * (Math.abs(Xp[i]) / 1.14) + 0.08 * noise6[i];
+        kpx[i] = v;
+        if (hmask[i] > 0) {
+          if (v < kMin) kMin = v;
+          if (v > kMax) kMax = v;
+        }
+      }
+      for (let i = 0; i < W * H; i++) {
+        kpx[i] = (kpx[i] - kMin) / (kMax - kMin);
+      }
+
+      // Hücre merkezlerine örneklenmiş haritalar ve yüzey normalleri
+      const signed_c = new Float32Array(NCELLS);
+      const din_c = new Float32Array(NCELLS);
+      const k_c = new Float32Array(NCELLS);
+      const X_c = new Float32Array(NCELLS);
+      const Y_c = new Float32Array(NCELLS);
+      const sinA_c = new Float32Array(NCELLS);
+      const cosA_c = new Float32Array(NCELLS);
+      const wpos_c = new Float32Array(NCELLS);
+      const inside_c = new Float32Array(NCELLS);
+      const ring_c = new Float32Array(NCELLS);
+      const halo_c = new Float32Array(NCELLS);
+      const nx_c = new Float32Array(NCELLS);
+      const ny_c = new Float32Array(NCELLS);
+      const nz_c = new Float32Array(NCELLS);
+      const rad_c = new Float32Array(NCELLS);
+
+      for (let r = 0; r < R; r++) {
+        const py = Math.floor((r + 0.5) * CH);
+        for (let c = 0; c < C; c++) {
+          const px = Math.floor((c + 0.5) * CW);
+          const ci = r * C + c;
+          const pi = py * W + px;
+
+          const sVal = signed[pi];
+          const diVal = d_in[pi];
+          const xVal = Xp[pi];
+          const yVal = Yp[pi];
+          const ins = sVal > -2 ? 1.0 : 0.0;
+
+          signed_c[ci] = sVal;
+          din_c[ci] = diVal;
+          k_c[ci] = kpx[pi];
+          X_c[ci] = xVal;
+          Y_c[ci] = yVal;
+          sinA_c[ci] = Math.sin(7 * xVal);
+          cosA_c[ci] = Math.cos(7 * xVal);
+          wpos_c[ci] = (xVal * 0.7 - yVal * 0.7 + 1.6) / 3.2;
+          inside_c[ci] = ins;
+          ring_c[ci] = Math.exp(-Math.max(diVal, 0) / 18.0) * ins;
+          halo_c[ci] = Math.exp(-Math.max(-sVal, 0) / 14.0) * (1 - ins) * (sVal > -40 ? 1 : 0);
+          rad_c[ci] = Math.hypot(xVal, (yVal - 0.2) * 0.95);
+
+          const xL = Math.max(0, px - 1), xR = Math.min(W - 1, px + 1);
+          const yU = Math.max(0, py - 1), yD = Math.min(H - 1, py + 1);
+          const gzx = (Z[py * W + xR] - Z[py * W + xL]) * 0.5;
+          const gzy = (Z[yD * W + px] - Z[yU * W + px]) * 0.5;
+          const len = Math.hypot(-gzx, -gzy, 1.0);
+          nx_c[ci] = -gzx / len;
+          ny_c[ci] = -gzy / len;
+          nz_c[ci] = 1.0 / len;
+        }
+      }
+
+      const rnd = new Float32Array(NCELLS);
+      const rnd2 = new Float32Array(NCELLS);
+      const phc = new Float32Array(NCELLS);
+      const spc = new Float32Array(NCELLS);
+      for (let i = 0; i < NCELLS; i++) {
+        rnd[i] = rand();
+        rnd2[i] = rand();
+        phc[i] = rand() * Math.PI * 2;
+        spc[i] = 0.8 + rand() * 2.2;
+      }
+
+      // ------------------------------------------------------------------
+      // 3. YOĞUNLUĞA GÖRE SIRALANMIŞ ASCII GLİF ATLASI & RENK PALETİ
+      // ------------------------------------------------------------------
+      const RAW_CHARS = ".,:;'`-~+=/|ox?*X#%&8@$HBMW".split('');
+
+      function measureCharDensity(ch) {
+        const tmp = document.createElement('canvas');
+        tmp.width = 24;
+        tmp.height = 44;
+        const tctx = tmp.getContext('2d');
+        tctx.fillStyle = '#000';
+        tctx.fillRect(0, 0, 24, 44);
+        tctx.fillStyle = '#fff';
+        tctx.font = '40px "DejaVu Sans Mono", "Courier New", monospace';
+        tctx.textAlign = 'center';
+        tctx.textBaseline = 'alphabetic';
+        tctx.fillText(ch, 12, 36);
+        const data = tctx.getImageData(0, 0, 24, 44).data;
+        let sum = 0;
+        for (let i = 0; i < data.length; i += 4) sum += data[i];
+        return sum;
+      }
+
+      const sortedChars = [' '].concat(
+        RAW_CHARS
+          .map((ch) => ({ ch, d: measureCharDensity(ch) }))
+          .sort((a, b) => a.d - b.d)
+          .map((item) => item.ch)
+      );
+      const NG = sortedChars.length;
+
+      // Python PAL_L / PAL_R / PAL_G / PAL_B interpolasyonu
+      const PAL_L = [0.0, 0.35, 0.65, 0.90, 1.25];
+      const PAL_R = [0.50, 1.00, 1.00, 1.00, 1.00];
+      const PAL_G = [0.02, 0.09, 0.28, 0.58, 0.92];
+      const PAL_B = [0.20, 0.34, 0.58, 0.76, 0.96];
+
+      function interp1D(x, xp, fp) {
+        if (x <= xp[0]) return fp[0];
+        const last = xp.length - 1;
+        if (x >= xp[last]) return fp[last];
+        for (let i = 0; i < last; i++) {
+          if (x >= xp[i] && x <= xp[i + 1]) {
+            const t = (x - xp[i]) / (xp[i + 1] - xp[i]);
+            return fp[i] + (fp[i + 1] - fp[i]) * t;
+          }
+        }
+        return fp[last];
+      }
+
+      function samplePalette(l) {
+        const lc = clamp(l, 0, 1.25);
+        return [
+          interp1D(lc, PAL_L, PAL_R),
+          interp1D(lc, PAL_L, PAL_G),
+          interp1D(lc, PAL_L, PAL_B),
+        ];
+      }
+
+      // ------------------------------------------------------------------
+      // 4. BÜYÜK "I love you" METİN MASKELERİ
+      // ------------------------------------------------------------------
+      function createTextCoverage(lines, fontSize, baseY, gap) {
+        const off = document.createElement('canvas');
+        off.width = W;
+        off.height = H;
+        const octx = off.getContext('2d');
+        octx.fillStyle = '#000';
+        octx.fillRect(0, 0, W, H);
+        octx.fillStyle = '#fff';
+        octx.font = `800 ${fontSize}px Inter, system-ui, -apple-system, "Segoe UI", Arial, sans-serif`;
+        octx.textAlign = 'center';
+        octx.textBaseline = 'alphabetic';
+
+        let y = baseY;
+        for (const ln of lines) {
+          octx.fillText(ln, 360, y);
+          y += gap;
+        }
+
+        const img = octx.getImageData(0, 0, W, H).data;
+        const cov = new Float32Array(NCELLS);
+        for (let r = 0; r < R; r++) {
+          const y0 = r * CH, y1 = y0 + CH;
+          for (let c = 0; c < C; c++) {
+            const x0 = c * CW, x1 = x0 + CW;
+            let sum = 0;
+            for (let py = y0; py < y1; py++) {
+              for (let px = x0; px < x1; px++) {
+                sum += img[(py * W + px) * 4] / 255;
+              }
+            }
+            const mean = sum / (CW * CH);
+            cov[r * C + c] = clamp(mean * 1.7, 0, 1);
+          }
+        }
+        return cov;
+      }
+
+      const cov_in = createTextCoverage(['I love', 'you'], 190, 305, 205);
+      const cov_ce = createTextCoverage(['I love', 'you'], 104, 330, 112);
+
+      // ------------------------------------------------------------------
+      // 5. ZAMANLAMA PARAMETRELERİ, MATRİKS YAĞMURU VE PARÇACIK SİSTEMİ
+      // ------------------------------------------------------------------
+      const T_HOLD = 1.5, T_DISS = 0.9;
+      const TF0 = 2.1, TF1 = 6.3, WF = 0.34;
+      const T_CENTER = 9.4;
+
+      const sp_in = new Float32Array(C);
+      const off_in = new Float32Array(C);
+      const sp_am = new Float32Array(C);
+      const off_am = new Float32Array(C);
+      for (let c = 0; c < C; c++) {
+        sp_in[c] = 90 + 70 * rand();
+        off_in[c] = 0.15 * rand();
+        sp_am[c] = 7 + 14 * rand();
+        off_am[c] = rand() * 90;
+      }
+
+      const noise58 = lowNoise(R, C, 5, 8, 5);
+      const tdcRaw = new Float32Array(NCELLS);
+      let tdcMin = Infinity, tdcMax = -Infinity;
+      for (let r = 0; r < R; r++) {
+        for (let c = 0; c < C; c++) {
+          const ci = r * C + c;
+          const v = T_HOLD + T_DISS * (0.55 * (c / C) + 0.45 * noise58[ci]);
+          tdcRaw[ci] = v;
+          if (v < tdcMin) tdcMin = v;
+          if (v > tdcMax) tdcMax = v;
+        }
+      }
+      const tdc = new Float32Array(NCELLS);
+      for (let i = 0; i < NCELLS; i++) {
+        tdc[i] = T_HOLD + T_DISS * ((tdcRaw[i] - tdcMin) / (tdcMax - tdcMin));
+      }
+
+      // Giriş yazısı mercan-pembe gradyanı
+      const tgradR = new Float32Array(NCELLS);
+      const tgradG = new Float32Array(NCELLS);
+      const tgradB = new Float32Array(NCELLS);
+      for (let r = 0; r < R; r++) {
+        for (let c = 0; c < C; c++) {
+          const ci = r * C + c;
+          tgradR[ci] = 1.0;
+          tgradG[ci] = clamp(0.86 - 0.62 * clamp((r - 14) / 34, 0, 1), 0, 1);
+          tgradB[ci] = 0.66 + 0.12 * (r / R) + 0.12 * (c / C);
+        }
+      }
+
+      // Giriş yazısından kalbe akan Bezier parçacıkları
+      const litCells = [];
+      for (let r = 0; r < R; r++) {
+        for (let c = 0; c < C; c++) {
+          if (cov_in[r * C + c] > 0.30) litCells.push({ r, c });
+        }
+      }
+      const NP = litCells.length;
+
+      const innerHeartPixels = [];
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          if (d_in[y * W + x] > 12) innerHeartPixels.push({ x, y });
+        }
+      }
+
+      // Tekrarsız rastgele hedef seçimi
+      const poolIdx = new Int32Array(innerHeartPixels.length);
+      for (let i = 0; i < poolIdx.length; i++) poolIdx[i] = i;
+      for (let i = 0; i < NP; i++) {
+        const j = i + Math.floor(rand() * (poolIdx.length - i));
+        const tmp = poolIdx[i];
+        poolIdx[i] = poolIdx[j];
+        poolIdx[j] = tmp;
+      }
+
+      // Varış zamanı interpolasyon tablosu
+      const TT_N = 1000;
+      const _tt = new Float32Array(TT_N);
+      const _pp = new Float32Array(TT_N);
+      for (let i = 0; i < TT_N; i++) {
+        const tVal = TF0 + ((TF1 - TF0) * i) / (TT_N - 1);
+        _tt[i] = tVal;
+        _pp[i] = sst((tVal - TF0) / (TF1 - TF0));
+      }
+
+      const rawP0 = new Array(NP);
+      const rawP1 = new Array(NP);
+      for (let i = 0; i < NP; i++) {
+        const { r, c } = litCells[i];
+        rawP0[i] = {
+          x: (c + 0.5) * CW + (rand() * 6 - 3),
+          y: (r + 0.5) * CH + (rand() * 10 - 5),
+          td: tdc[r * C + c],
+        };
+        const hp = innerHeartPixels[poolIdx[i]];
+        const targetP = (kpx[hp.y * W + hp.x] + 0.4 * WF) / (1 + WF);
+        rawP1[i] = {
+          x: hp.x,
+          y: hp.y,
+          ta: interp1D(targetP, _pp, _tt),
+        };
+      }
+
+      rawP0.sort((a, b) => a.td - b.td);
+      rawP1.sort((a, b) => a.ta - b.ta);
+
+      const particles = new Array(NP);
+      for (let i = 0; i < NP; i++) {
+        const p0 = rawP0[i];
+        const p1 = rawP1[i];
+        const launch = Math.max(p0.td + 0.05, p1.ta - (1.1 + 0.8 * rand()));
+        const ta = Math.max(p1.ta, launch + 0.9);
+        const swirl = (rand() * 2 - 1) * 0.7;
+        const dx = p1.x - p0.x;
+        const dy = p1.y - p0.y;
+        particles[i] = {
+          x0: p0.x,
+          y0: p0.y,
+          td: p0.td,
+          x1: p1.x,
+          y1: p1.y,
+          cx: (p0.x + p1.x) * 0.5 - dy * swirl * 0.35,
+          cy: (p0.y + p1.y) * 0.5 + dx * swirl * 0.35,
+          launch,
+          flight: ta - launch,
+          ph1: rand() * Math.PI * 2,
+          ph2: rand() * Math.PI * 2,
+          boost: 0.6 + 0.7 * rand(),
+        };
+      }
+
+      const pCellLum = new Float32Array(NCELLS);
+      function computeParticleCells(t) {
+        pCellLum.fill(0);
+        const trails = [
+          [0, 1.0],
+          [0.035, 0.6],
+          [0.07, 0.4],
+          [0.105, 0.25],
+          [0.14, 0.12],
+        ];
+        for (let tr = 0; tr < trails.length; tr++) {
+          const tl = t - trails[tr][0];
+          const lw = trails[tr][1];
+          for (let i = 0; i < NP; i++) {
+            const p = particles[i];
+            const u = clamp((tl - p.launch) / p.flight, 0, 1);
+            const vis = sst((tl - p.td) / 0.12) * (1 - sst((u - 0.82) / 0.18)) * p.boost;
+            const w = vis * lw;
+            if (w <= 0.01) continue;
+
+            const e = sst5(u);
+            const omt = 1 - e;
+            const wobble = 2.0 * (1 - sst(u * 8));
+            const px = omt * omt * p.x0 + 2 * omt * e * p.cx + e * e * p.x1 + Math.sin(p.ph1 + 2 * tl) * wobble;
+            const py = omt * omt * p.y0 + 2 * omt * e * p.cy + e * e * p.y1 + Math.cos(p.ph2 + 2.3 * tl) * wobble;
+
+            const gx = px / CW - 0.5;
+            const gy = py / CH - 0.5;
+            const x0 = Math.floor(gx);
+            const y0 = Math.floor(gy);
+            const fx = gx - x0;
+            const fy = gy - y0;
+
+            const w00 = (1 - fx) * (1 - fy) * w;
+            const w10 = fx * (1 - fy) * w;
+            const w01 = (1 - fx) * fy * w;
+            const w11 = fx * fy * w;
+
+            if (x0 >= 0 && x0 < C && y0 >= 0 && y0 < R) pCellLum[y0 * C + x0] += w00;
+            if (x0 + 1 >= 0 && x0 + 1 < C && y0 >= 0 && y0 < R) pCellLum[y0 * C + x0 + 1] += w10;
+            if (x0 >= 0 && x0 < C && y0 + 1 >= 0 && y0 + 1 < R) pCellLum[(y0 + 1) * C + x0] += w01;
+            if (x0 + 1 >= 0 && x0 + 1 < C && y0 + 1 >= 0 && y0 + 1 < R) pCellLum[(y0 + 1) * C + x0 + 1] += w11;
+          }
+        }
+        for (let i = 0; i < NCELLS; i++) {
+          pCellLum[i] = clamp(pCellLum[i] * 0.6, 0, 1.2);
+        }
+      }
+
+      // ------------------------------------------------------------------
+      // 6. 30 DİLDE "SENİ SEVİYORUM" YERLEŞİMİ (ÇAKIŞMASIZ)
+      // ------------------------------------------------------------------
+      const LANGS = [
+        "T'estimo", 'Maite zaitut', 'Ek is lief vir jou', 'Seni seviyorum',
+        'Mahal kita', 'Ich liebe dich', 'Te amo', "Je t'aime",
+        'Ti amo', 'Eg elska thig', 'Wo ai ni', 'Saranghae',
+        'Ana behebak', 'Ami tomake bhalobashi', 'Dooset daram', 'As tave myliu',
+        'Mi amas vin', 'Te dua', 'Eu te amo', 'Miluji te',
+        'Te iubesc', "S'agapo", 'Aloha au ia oe', 'Mikvarkhar',
+        'Kocham cie', 'Es tevi milu', 'Jeg elsker deg', 'Ta gra agam duit',
+        'I love you', 'Ya tebya lyublyu',
+      ];
+
+      const WORD_COLORS = [
+        [255, 115, 194],
+        [255, 209, 235],
+        [255, 107, 235],
+        [255, 158, 204],
+      ];
+
+      // Merkezdeki "I love you" alanını koruma altına al
+      let rMin = R, rMax = 0, cMin = C, cMax = 0;
+      for (let r = 0; r < R; r++) {
+        for (let c = 0; c < C; c++) {
+          if (cov_ce[r * C + c] > 0.2) {
+            if (r < rMin) rMin = r;
+            if (r > rMax) rMax = r;
+            if (c < cMin) cMin = c;
+            if (c > cMax) cMax = c;
+          }
+        }
+      }
+
+      const occ = new Uint8Array(NCELLS);
+      for (let r = Math.max(0, rMin - 3); r <= Math.min(R - 1, rMax + 3); r++) {
+        for (let c = Math.max(0, cMin - 6); c <= Math.min(C - 1, cMax + 6); c++) {
+          occ[r * C + c] = 1;
+        }
+      }
+
+      function canPlaceWord(r, c0, n2) {
+        for (let rr = r; rr < r + 2; rr++) {
+          for (let cc = c0; cc < c0 + n2; cc++) {
+            if (din_c[rr * C + cc] < 5) return false;
+          }
+        }
+        const rr0 = Math.max(0, r - 1), rr1 = Math.min(R, r + 3);
+        const cc0 = Math.max(0, c0 - 2), cc1 = Math.min(C, c0 + n2 + 2);
+        for (let rr = rr0; rr < rr1; rr++) {
+          for (let cc = cc0; cc < cc1; cc++) {
+            if (occ[rr * C + cc]) return false;
+          }
+        }
+        return true;
+      }
+
+      function markWordOcc(r, c0, n2) {
+        for (let rr = r; rr < r + 2; rr++) {
+          for (let cc = c0; cc < c0 + n2; cc++) {
+            occ[rr * C + cc] = 1;
+          }
+        }
+      }
+
+      const words = [];
+      const pass1 = Array.from({ length: 90 }, (_, i) => LANGS[i % 30]).sort((a, b) => b.length - a.length);
+      for (const s of pass1) {
+        const n2 = 2 * s.length;
+        for (let attempt = 0; attempt < 4000; attempt++) {
+          const r = 4 + Math.floor(rand() * (R - 10));
+          const c0 = 2 + Math.floor(rand() * (C - n2 - 4));
+          if (c0 < 2 || c0 + n2 >= C - 2) continue;
+          if (canPlaceWord(r, c0, n2)) {
+            markWordOcc(r, c0, n2);
+            words.push({
+              s,
+              n: s.length,
+              r,
+              c0,
+              col: WORD_COLORS[Math.floor(rand() * 4)],
+              ph: rand() * Math.PI * 2,
+              ta: 0,
+            });
+            break;
+          }
+        }
+      }
+
+      // İkinci geçiş: kısa kelimelerle boşlukları doldur
+      const pass2 = Array.from({ length: 60 }, (_, i) => LANGS[i % 30]).sort((a, b) => a.length - b.length);
+      for (const s of pass2) {
+        if (words.length >= 60) break;
+        const n2 = 2 * s.length;
+        let placed = false;
+        const rows = Array.from({ length: R - 8 }, (_, i) => i + 3).sort(() => rand() - 0.5);
+        for (const r of rows) {
+          const cols = Array.from({ length: Math.max(0, C - n2 - 4) }, (_, i) => i + 2).sort(() => rand() - 0.5).slice(0, 60);
+          for (const c0 of cols) {
+            if (canPlaceWord(r, c0, n2)) {
+              markWordOcc(r, c0, n2);
+              words.push({
+                s,
+                n: s.length,
+                r,
+                c0,
+                col: WORD_COLORS[Math.floor(rand() * 4)],
+                ph: rand() * Math.PI * 2,
+                ta: 0,
+              });
+              placed = true;
+              break;
+            }
+          }
+          if (placed) break;
+        }
+      }
+
+      words.forEach((wd) => {
+        wd.rank = Math.hypot((wd.c0 + wd.n - 60) / 60.0, (wd.r - 32) / 20.0) + 0.35 * rand();
+      });
+      const sortedByRank = [...words].sort((a, b) => a.rank - b.rank);
+      sortedByRank.forEach((wd, idx) => {
+        wd.ta = 7.0 + (8.4 * idx) / Math.max(words.length - 1, 1);
+      });
+      const TYPE_DT = 0.05;
+
+      // ------------------------------------------------------------------
+      // 7. YÜKSELEN MİNİ ASCII KALPLER VE PARILDAYAN YILDIZLAR
+      // ------------------------------------------------------------------
+      const PATTERNS = [
+        [
+          [0, 1, 0, 1, 0],
+          [1, 1, 1, 1, 1],
+          [0, 1, 1, 1, 0],
+          [0, 0, 1, 0, 0],
+        ],
+        [
+          [0, 1, 1, 0, 1, 1, 0],
+          [1, 1, 1, 1, 1, 1, 1],
+          [1, 1, 1, 1, 1, 1, 1],
+          [0, 1, 1, 1, 1, 1, 0],
+          [0, 0, 1, 1, 1, 0, 0],
+          [0, 0, 0, 1, 0, 0, 0],
+        ],
+      ];
+
+      const floatingHearts = Array.from({ length: 18 }, () => ({
+        p: PATTERNS[rand() < 0.45 ? 1 : 0],
+        x: 22 + rand() * 76,
+        y: 40 + rand() * 16,
+        ts: 18.3 + rand() * 3.6,
+        dur: 2.6 + rand() * 1.2,
+        rise: 14 + rand() * 12,
+        amp: 2 + rand() * 3,
+        ph: rand() * Math.PI * 2,
+      }));
+
+      const starCandidates = [];
+      for (let r = 0; r < R; r++) {
+        for (let c = 0; c < C; c++) {
+          if (signed_c[r * C + c] < -22) starCandidates.push(r * C + c);
+        }
+      }
+      const NSTARS = Math.min(170, starCandidates.length);
+      const stars = [];
+      for (let i = 0; i < NSTARS; i++) {
+        const j = i + Math.floor(rand() * (starCandidates.length - i));
+        const tmp = starCandidates[i];
+        starCandidates[i] = starCandidates[j];
+        starCandidates[j] = tmp;
+        stars.push({
+          ci: starCandidates[i],
+          ph: rand() * Math.PI * 2,
+          sp: 1.2 + rand() * 2.5,
+        });
+      }
+
+      function addPattern(lumArr, pat, y, x, a) {
+        const h = pat.length;
+        const w = pat[0].length;
+        const y0 = Math.floor(y);
+        const x0 = Math.floor(x);
+        const fy = y - y0;
+        const fx = x - x0;
+        const weights = [
+          [0, 0, (1 - fy) * (1 - fx)],
+          [0, 1, (1 - fy) * fx],
+          [1, 0, fy * (1 - fx)],
+          [1, 1, fy * fx],
+        ];
+        for (const [dy, dx, ww] of weights) {
+          const ya = y0 + dy;
+          const xa = x0 + dx;
+          if (ya < 0 || xa < 0 || ya + h > R || xa + w > C) continue;
+          const factor = a * ww;
+          for (let pr = 0; pr < h; pr++) {
+            for (let pc = 0; pc < w; pc++) {
+              if (pat[pr][pc]) {
+                lumArr[(ya + pr) * C + (xa + pc)] += factor;
+              }
+            }
+          }
+        }
+      }
+
+      function beatPulse(t) {
+        const T = 60 / 72;
+        const ph = (t % T) / T;
+        const ph2 = (((ph - 0.27) % 1) + 1) % 1;
+        return [Math.exp(-8 * ph) + 0.5 * Math.exp(-8 * ph2), ph];
+      }
+
+      // ------------------------------------------------------------------
+      // 8. CANVAS KATMANLARI VE GERÇEK ZAMANLI KARE RENDER MOTORU
+      // ------------------------------------------------------------------
+      const mainCanvas = document.getElementById('canvas');
+      const ctx = mainCanvas.getContext('2d');
+
+      // Keskin ASCII katmanı ve ışık (bloom) katmanları
+      const sharpCanvas = document.createElement('canvas');
+      sharpCanvas.width = W;
+      sharpCanvas.height = H;
+      const sctx = sharpCanvas.getContext('2d');
+
+      const bloomCanvas = document.createElement('canvas');
+      bloomCanvas.width = W >> 1;
+      bloomCanvas.height = H >> 1;
+      const bctx = bloomCanvas.getContext('2d');
+
+      const lum = new Float32Array(NCELLS);
+      const lumR = new Float32Array(NCELLS);
+      const lumH = new Float32Array(NCELLS);
+      const tw = new Float32Array(NCELLS);
+      const cw_ = new Float32Array(NCELLS);
+      const occ_w = new Uint8Array(NCELLS);
+
+      function renderFrame(t) {
+        const amp = sst((t - 6.6) / 1.5);
+        const [pv, bph] = beatPulse(t);
+        const pulse = pv * amp;
+        const gain = 1 + 0.20 * pulse;
+        const waveAmp = sst((t - 18.5) / 0.8);
+        const wphase = (((t - 18.8) / 1.6) % 1 + 1) % 1;
+
+        lum.fill(0);
+        lumR.fill(0);
+        lumH.fill(0);
+        tw.fill(0);
+        cw_.fill(0);
+        occ_w.fill(0);
+
+        // --- FAZ 1 & 2: Matriks yağmuru giriş yazısını çözer ve dağıtır ---
+        if (t < TF0 + 0.8) {
+          const amp_in = 1 - sst((t - 1.15) / 0.7);
+          const fadein = sst(t / 0.12);
+          for (let c = 0; c < C; c++) {
+            const head = (t - off_in[c]) * sp_in[c];
+            const spcCol = sp_in[c];
+            for (let r = 0; r < R; r++) {
+              const ci = r * C + c;
+              const dd = head - r;
+              let trail = 0;
+              if (dd >= 0 && dd < 14) trail = (1 - dd / 14) * amp_in;
+              if (dd >= 0 && dd < 1.5) trail = 1.2 * amp_in;
+
+              const dec = dd >= 0 ? 1 : 0;
+              const flash = dec ? Math.exp(-Math.max(dd, 0) / spcCol / 0.16) : 0;
+              const txt = cov_in[ci] * dec * (1 - sst((t - tdc[ci]) / 0.22)) * fadein;
+              lum[ci] += clamp(txt * (1.0 + 0.35 * flash), 0, 1.25);
+              tw[ci] = clamp(txt * 1.5, 0, 1);
+
+              if (cov_in[ci] < 0.05) {
+                lumR[ci] = Math.max(lumR[ci], trail * 0.9);
+              }
+            }
+          }
+        }
+
+        // --- FAZ 3, 4 & 5: 3B Gölgeli ASCII Kalp, Sonar Halkaları, Yıldızlar ve Minik Kalpler ---
+        if (t > TF0 - 0.05) {
+          const p = sst((t - TF0) / (TF1 - TF0));
+          const hlFade = 1 - sst((p - 0.88) / 0.12);
+          const haloFade = sst((p - 0.2) / 0.5);
+          const cos3t = Math.cos(3 * t);
+          const sin3t = Math.sin(3 * t);
+
+          // Yörüngede dönen yönlü ışık kaynağı
+          const a = 0.40 * t;
+          let lx = -0.50 * Math.cos(0.8 * a) + 0.25 * Math.sin(a);
+          let ly = -0.55 + 0.18 * Math.sin(1.3 * a);
+          let lz = 0.70;
+          const lLen = Math.hypot(lx, ly, lz);
+          lx /= lLen; ly /= lLen; lz /= lLen;
+
+          let hx = lx, hy = ly, hz = lz + 1.0;
+          const hLen = Math.hypot(hx, hy, hz);
+          hx /= hLen; hy /= hLen; hz /= hLen;
+
+          const rr = bph * 1.9;
+          const sonarEnvelope = 0.55 * amp * Math.pow(1 - bph, 1.3);
+
+          for (let ci = 0; ci < NCELLS; ci++) {
+            const kt = k_c[ci] + 0.022 * (sinA_c[ci] * cos3t + cosA_c[ci] * sin3t);
+            const q = (p * (1 + WF) - kt) / WF;
+            const ins = inside_c[ci];
+            const sc = sst5(q) * ins;
+            const qEdge = (q - 0.30) / 0.24;
+            const hl = Math.exp(-(qEdge * qEdge)) * ins * hlFade;
+
+            const diff = Math.max(0, nx_c[ci] * lx + ny_c[ci] * ly + nz_c[ci] * lz);
+            const specBase = Math.max(0, nx_c[ci] * hx + ny_c[ci] * hy + nz_c[ci] * hz);
+            const spec = Math.pow(specBase, 60);
+            const shade = 0.16 + 0.44 * diff + 0.50 * spec + 0.05 * Math.sin(phc[ci] + t * spc[ci]);
+
+            const wDiff = (wpos_c[ci] - (wphase * 1.5 - 0.25)) / 0.13;
+            const wc = Math.exp(-(wDiff * wDiff)) * waveAmp;
+
+            let lh = sc * (shade + 0.42 * ring_c[ci]) * gain + 0.38 * hl;
+            lh += halo_c[ci] * 0.34 * haloFade * gain;
+            lh += wc * sc * 0.16;
+
+            if (amp > 0.01 && rad_c[ci] > 0.9) {
+              const sDiff = (rad_c[ci] - rr) / 0.07;
+              lh += sonarEnvelope * Math.exp(-(sDiff * sDiff));
+            }
+            lumH[ci] = lh;
+          }
+
+          // Arka planda parıldayan yıldızlar
+          if (t > 2.6) {
+            const stFade = sst((t - 2.6) / 1.2);
+            for (let i = 0; i < NSTARS; i++) {
+              const st = stars[i];
+              const sVal = Math.max(0, Math.sin(t * st.sp + st.ph));
+              lumH[st.ci] += 0.6 * Math.pow(sVal, 8) * stFade;
+            }
+          }
+
+          // Finalde yukarı süzülen piksel ASCII kalpler
+          if (t > 18.3) {
+            for (const h_ of floatingHearts) {
+              const u = (t - h_.ts) / h_.dur;
+              if (u > 0 && u < 1) {
+                const al = sst(u / 0.15) * (1 - sst((u - 0.65) / 0.35));
+                addPattern(
+                  lumH,
+                  h_.p,
+                  h_.y - h_.rise * Math.pow(u, 0.85),
+                  h_.x + h_.amp * Math.sin(h_.ph + u * 5),
+                  al * 1.05
+                );
+              }
+            }
+          }
+
+          for (let ci = 0; ci < NCELLS; ci++) {
+            lum[ci] = Math.max(lum[ci], clamp(lumH[ci], 0, 1.25));
+          }
+        }
+
+        // --- Parçacık izleri ---
+        if (t > 1.0 && t < TF1 + 0.6) {
+          computeParticleCells(t);
+          for (let ci = 0; ci < NCELLS; ci++) {
+            lum[ci] = Math.max(lum[ci], pCellLum[ci]);
+          }
+        }
+
+        // --- Kalp dışındaki hafif ortam yağmuru ---
+        if (t > 1.9) {
+          const amFade = 0.08 * sst((t - 1.9) / 1.5);
+          for (let c = 0; c < C; c++) {
+            const base = t * sp_am[c] + off_am[c];
+            for (let r = 0; r < R; r++) {
+              const ci = r * C + c;
+              if (signed_c[ci] < -14) {
+                const d_ = (((base - r) % (R + 24)) + (R + 24)) % (R + 24);
+                if (d_ < 16) {
+                  lumR[ci] = Math.max(lumR[ci], (1 - d_ / 16) * amFade);
+                }
+              }
+            }
+          }
+        }
+
+        // --- t > 9.4s: Kalbin ortasında şifresi çözülen büyük "I love you" yazısı ---
+        if (t > T_CENTER) {
+          const ceFade = sst((t - T_CENTER) / 0.3);
+          for (let r = 0; r < R; r++) {
+            for (let c = 0; c < C; c++) {
+              const ci = r * C + c;
+              const cl = cov_ce[ci] * ceFade;
+              if (cl > 0.01) {
+                // Yazının arkasını okunabilirlik için hafifçe karart
+                for (let dr = -1; dr <= 1; dr++) {
+                  for (let dc = -1; dc <= 1; dc++) {
+                    const rr = r + dr, cc = c + dc;
+                    if (rr >= 0 && rr < R && cc >= 0 && cc < C) {
+                      const nci = rr * C + cc;
+                      lum[nci] *= 1 - 0.45 * clamp(cl, 0, 1);
+                    }
+                  }
+                }
+              }
+              const tdl = T_CENTER + 0.5 + 0.8 * (0.55 * (c / C) + 0.45 * rnd[ci]);
+              const locked = t >= tdl;
+              if (locked) {
+                const flash = Math.exp(-Math.max(t - tdl, 0) / 0.25);
+                const lum_c = clamp(cl * (1.05 + 0.4 * flash), 0, 1.25);
+                lum[ci] = Math.max(lum[ci], lum_c);
+              } else if (cl > 0.2) {
+                lum[ci] = 0.95;
+                lumR[ci] = 0.95;
+              }
+              cw_[ci] = clamp(cl * 1.4, 0, 1);
+            }
+          }
+        }
+
+        // --- 30 dilde "I love you" kelimelerinin altındaki dokuyu temizle ---
+        const activeWords = [];
+        if (t > 7.0) {
+          for (const wd of words) {
+            if (t < wd.ta) continue;
+            const k = Math.min(wd.n, Math.floor((t - wd.ta) / TYPE_DT) + 1);
+            const cEnd = Math.min(C, wd.c0 + 2 * k + 2);
+            for (let rr = wd.r; rr < wd.r + 2; rr++) {
+              for (let cc = wd.c0; cc < cEnd; cc++) {
+                occ_w[rr * C + cc] = 1;
+              }
+            }
+            activeWords.push([wd, k]);
+          }
+          for (let ci = 0; ci < NCELLS; ci++) {
+            if (occ_w[ci]) lum[ci] = 0;
+          }
+        }
+
+        // --- Izgara hücrelerini keskin ASCII katmanına çiz ---
+        sctx.fillStyle = '#000000';
+        sctx.fillRect(0, 0, W, H);
+        sctx.font = '10px "DejaVu Sans Mono", "Courier New", monospace';
+        sctx.textAlign = 'center';
+        sctx.textBaseline = 'alphabetic';
+
+        const step7 = Math.floor(t * 7.0);
+        const step14 = Math.floor(t * 14.0);
+
+        for (let r = 0; r < R; r++) {
+          const py = r * CH + 9;
+          for (let c = 0; c < C; c++) {
+            const ci = r * C + c;
+            const useRand = lumR[ci] >= lum[ci] && lumR[ci] > 0.02;
+            const lVal = Math.max(lum[ci], lumR[ci]);
+            if (lVal < 0.04) continue;
+
+            let charIdx;
+            if (useRand) {
+              charIdx = 1 + ((r * 73 + c * 151 + step14 * 997 + Math.floor(rnd[ci] * 1000)) % (NG - 1));
+            } else {
+              const jit = rnd2[ci] < 0.10 ? Math.sin(phc[ci] * 40 + step7 * 1.7) * 0.5 + 0.5 : rnd[ci];
+              charIdx = clamp(Math.round(lVal * (NG - 1) + 1.4 * (jit - 0.5)), 0, NG - 1);
+            }
+            if (charIdx <= 0) continue;
+
+            let [cr, cg, cb] = samplePalette(lVal + 0.03);
+            const lClamped = clamp(lVal, 0, 1.2);
+
+            if (tw[ci] > 0) {
+              const w = tw[ci];
+              cr = cr * (1 - w) + w * tgradR[ci] * lClamped;
+              cg = cg * (1 - w) + w * tgradG[ci] * lClamped;
+              cb = cb * (1 - w) + w * tgradB[ci] * lClamped;
+            }
+            if (cw_[ci] > 0) {
+              const w = cw_[ci];
+              cr = cr * (1 - w) + w * 1.0 * lClamped;
+              cg = cg * (1 - w) + w * 0.86 * lClamped;
+              cb = cb * (1 - w) + w * 0.93 * lClamped;
+            }
+
+            const R8 = clamp(Math.round(cr * 255), 0, 255);
+            const G8 = clamp(Math.round(cg * 255), 0, 255);
+            const B8 = clamp(Math.round(cb * 255), 0, 255);
+
+            sctx.fillStyle = `rgb(${R8},${G8},${B8})`;
+            sctx.fillText(sortedChars[charIdx], c * CW + CW * 0.5, py);
+          }
+        }
+
+        // --- 30 dilde daktilo kelimelerini ve yanıp sönen '_' imlecini çiz ---
+        if (activeWords.length > 0) {
+          sctx.font = 'bold 20px "DejaVu Sans Mono", "Courier New", monospace';
+          const CW2 = 2 * CW;
+          const CH2 = 2 * CH;
+          const blinkOn = Math.floor(t * 7) % 2 === 0;
+
+          for (const [wd, k] of activeWords) {
+            const y0 = wd.r * CH + 17;
+            const x0 = wd.c0 * CW;
+            const cIdx = Math.min(wd.c0 + wd.n, C - 1);
+            const wDiff = (wpos_c[wd.r * C + cIdx] - (wphase * 1.5 - 0.25)) / 0.13;
+            const wcVal = Math.exp(-(wDiff * wDiff)) * waveAmp;
+            const boost = (0.88 + 0.12 * Math.sin(t * 2.2 + wd.ph)) * (1 + 0.3 * wcVal) * gain;
+
+            const wr = clamp(Math.round(wd.col[0] * boost), 0, 255);
+            const wg = clamp(Math.round(wd.col[1] * boost), 0, 255);
+            const wb = clamp(Math.round(wd.col[2] * boost), 0, 255);
+            sctx.fillStyle = `rgb(${wr},${wg},${wb})`;
+
+            for (let j = 0; j < k; j++) {
+              sctx.fillText(wd.s[j], x0 + j * CW2 + CW2 * 0.5, y0);
+            }
+
+            const showCursor =
+              (k < wd.n && blinkOn) ||
+              (t - wd.ta < wd.n * TYPE_DT + 0.5 && k >= wd.n && blinkOn);
+            if (showCursor) {
+              const kk = k < wd.n ? Math.min(k, wd.n - 1) : wd.n;
+              if (x0 + CW2 * (kk + 1) <= W) {
+                sctx.fillStyle = 'rgb(255,230,242)';
+                sctx.fillText('_', x0 + kk * CW2 + CW2 * 0.5, y0);
+              }
+            }
+          }
+        }
+
+        // --- Ana Canvas üzerine kalp atışı yakınlaştırması + Çok katmanlı Bloom (Parıltı) ---
+        ctx.save();
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, 0, W, H);
+
+        if (pulse > 1e-3) {
+          const s2 = 1 + 0.016 * pulse;
+          ctx.translate(CX, CY);
+          ctx.scale(s2, s2);
+          ctx.translate(-CX, -CY);
+        }
+
+        // 1. Keskin temel katman
+        ctx.drawImage(sharpCanvas, 0, 0);
+
+        // 2. Yumuşak ışık halesi (Bloom) katmanları
+        bctx.clearRect(0, 0, bloomCanvas.width, bloomCanvas.height);
+        bctx.drawImage(sharpCanvas, 0, 0, bloomCanvas.width, bloomCanvas.height);
+
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.filter = 'blur(3px)';
+        ctx.globalAlpha = 0.45;
+        ctx.drawImage(bloomCanvas, 0, 0, W, H);
+
+        ctx.filter = 'blur(11px)';
+        ctx.globalAlpha = 0.65;
+        ctx.drawImage(bloomCanvas, 0, 0, W, H);
+
+        ctx.filter = 'none';
+        ctx.globalAlpha = 1.0;
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.restore();
+
+        // Alt kenar yumuşak karartma geçişi
+        const bottomGrad = ctx.createLinearGradient(0, H - 30, 0, H);
+        bottomGrad.addColorStop(0, 'rgba(0,0,0,0)');
+        bottomGrad.addColorStop(1, 'rgba(0,0,0,1)');
+        ctx.fillStyle = bottomGrad;
+        ctx.fillRect(0, H - 30, W, 30);
+
+        // --- Sağ üst köşe zaman damgası rozeti ("● t 00.00s") ---
+        ctx.save();
+        ctx.fillStyle = '#ff608c';
+        ctx.beginPath();
+        ctx.arc(592, 30, 4, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#ff6e96';
+        ctx.font = '13px "DejaVu Sans Mono", "Courier New", monospace';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'alphabetic';
+        ctx.fillText(`t ${t.toFixed(2).padStart(5, '0')}s`, 607, 34);
+        ctx.restore();
+      }
+
+      // ------------------------------------------------------------------
+      // 9. OYNATMA DÖNGÜSÜ VE KULLANICI ETKİLEŞİMİ
+      // ------------------------------------------------------------------
+      let currentTime = 0;
+      let isPlaying = true;
+      let lastTimestamp = null;
+
+      const playPauseBtn = document.getElementById('playPauseBtn');
+      const replayBtn = document.getElementById('replayBtn');
+      const scrubber = document.getElementById('scrubber');
+      const timeLabel = document.getElementById('timeLabel');
+      const controls = document.getElementById('controls');
+
+      function updateUI() {
+        scrubber.value = currentTime.toFixed(2);
+        timeLabel.textContent = `${currentTime.toFixed(1).padStart(4, '0')}s`;
+        playPauseBtn.textContent = isPlaying ? 'Duraklat' : 'Oynat';
+        if (currentTime >= DUR - 0.05) {
+          controls.classList.add('visible');
+        } else {
+          controls.classList.remove('visible');
+        }
+      }
+
+      playPauseBtn.addEventListener('click', () => {
+        if (currentTime >= DUR) currentTime = 0;
+        isPlaying = !isPlaying;
+        lastTimestamp = null;
+        updateUI();
+      });
+
+      replayBtn.addEventListener('click', () => {
+        currentTime = 0;
+        isPlaying = true;
+        lastTimestamp = null;
+        updateUI();
+      });
+
+      scrubber.addEventListener('input', (e) => {
+        currentTime = parseFloat(e.target.value);
+        isPlaying = false;
+        renderFrame(currentTime);
+        updateUI();
+      });
+
+      // Tuval üzerine tıklayınca duraklat/oynat
+      mainCanvas.addEventListener('click', () => {
+        if (currentTime >= DUR) {
+          currentTime = 0;
+          isPlaying = true;
+        } else {
+          isPlaying = !isPlaying;
+        }
+        lastTimestamp = null;
+        updateUI();
+      });
+
+      function loop(timestamp) {
+        if (lastTimestamp === null) lastTimestamp = timestamp;
+        const dt = Math.min((timestamp - lastTimestamp) / 1000, 0.1);
+        lastTimestamp = timestamp;
+
+        if (isPlaying) {
+          currentTime += dt;
+          if (currentTime >= DUR) {
+            currentTime = 0; // 23.8 saniyede akıcı döngü
+          }
+          renderFrame(currentTime);
+          updateUI();
+        }
+        requestAnimationFrame(loop);
+      }
+
+      // İlk kareyi çiz ve döngüyü başlat
+      renderFrame(0);
+      updateUI();
+      requestAnimationFrame(loop);
+    })();
+  </script>
+</body>
+</html>
